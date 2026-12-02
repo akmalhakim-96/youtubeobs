@@ -1,0 +1,97 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>YouTube OBS Player</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  #wrap { position: fixed; inset: 0; }
+  #player, #wrap iframe { width: 100%; height: 100%; border: 0; display: block; }
+  #msg {
+    position: fixed; left: 50%; bottom: 6%; transform: translateX(-50%);
+    font: 600 28px/1.3 Segoe UI, Arial, sans-serif; color: #fff;
+    background: rgba(0,0,0,.75); padding: 14px 24px; border-radius: 10px;
+    opacity: 0; transition: opacity .4s; pointer-events: none; text-align: center;
+  }
+  #msg.show { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="wrap"><div id="player"></div></div>
+<div id="msg"></div>
+<script>
+  var player = null, ready = false, curId = null, lastSeek = 0, lastTs = 0, msgTimer = null;
+
+  function showMsg(text, ms) {
+    var el = document.getElementById('msg');
+    el.textContent = text; el.classList.add('show');
+    clearTimeout(msgTimer);
+    if (ms) msgTimer = setTimeout(function(){ el.classList.remove('show'); }, ms);
+  }
+
+  var tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  document.head.appendChild(tag);
+
+  function onYouTubeIframeAPIReady() {
+    player = new YT.Player('player', {
+      width: '100%', height: '100%',
+      playerVars: {
+        autoplay: 1, controls: 0, rel: 0, iv_load_policy: 3, playsinline: 1,
+        disablekb: 1, fs: 0, cc_load_policy: 0, origin: location.origin
+      },
+      events: {
+        onReady: function(){ ready = true; poll(); },
+        onError: function(e){
+          var why = (e.data === 101 || e.data === 150) ? 'Video ni tak benarkan main di luar YouTube (embed disabled).'
+                  : 'Video tak dapat dimainkan (error ' + e.data + ').';
+          showMsg(why, 8000);
+        }
+      }
+    });
+  }
+
+  function expectedTime(s) {
+    if (s.paused) return s.time;
+    return s.time + Math.max(0, (Date.now() - s.ts) / 1000) * (s.rate || 1);
+  }
+
+  function apply(s) {
+    if (!ready || !s || !s.videoId) return;
+    var target = expectedTime(s);
+
+    if (s.videoId !== curId) {
+      curId = s.videoId;
+      player.loadVideoById({ videoId: s.videoId, startSeconds: target });
+      if (s.paused) setTimeout(function(){ player.pauseVideo(); }, 800);
+      lastSeek = Date.now();
+      return;
+    }
+
+    var st = player.getPlayerState(); // 1 playing, 2 paused, 3 buffering, 0 ended, 5 cued
+    if (s.paused && (st === 1 || st === 3)) player.pauseVideo();
+    if (!s.paused && st !== 1 && st !== 3) player.playVideo();
+
+    var rate = s.rate || 1;
+    if (player.getPlaybackRate() !== rate) player.setPlaybackRate(rate);
+
+    if (st === 3) return; // buffering: don't fight it
+    var drift = Math.abs(player.getCurrentTime() - target);
+    var limit = s.paused ? 0.25 : 1.2;
+    if (drift > limit && Date.now() - lastSeek > 1500) {
+      player.seekTo(target, true);
+      lastSeek = Date.now();
+    }
+  }
+
+  function poll() {
+    fetch('/state', { cache: 'no-store' })
+      .then(function(r){ return r.json(); })
+      .then(function(s){ apply(s); })
+      .catch(function(){})
+      .finally(function(){ setTimeout(poll, 250); });
+  }
+</script>
+</body>
+</html>
